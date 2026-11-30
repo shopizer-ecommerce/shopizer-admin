@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+#
+# Control script for running the Shopizer admin (Angular dev server) locally.
+# Usage: ./admin install | start | stop | restart | status | logs | help
+#
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUN_DIR="$ROOT_DIR/.admin"
+PID_FILE="$RUN_DIR/admin.pid"
+LOG_FILE="$RUN_DIR/admin.log"
+NG="$ROOT_DIR/node_modules/.bin/ng"
+PORT="${ADMIN_PORT:-4200}"
+STOP_TIMEOUT=30
+
+ADMIN_USER="admin@shopizer.com"
+ADMIN_PASSWORD="password"
+
+usage() {
+  cat <<EOF
+Usage: ./admin <command> [ng serve args]
+
+Commands:
+  install   Install dependencies (npm install --legacy-peer-deps)
+  start     Start the dev server in the background (ng serve). Extra args are
+            passed to ng serve. Use ADMIN_PORT to change the port,
+            e.g. ADMIN_PORT=4300 ./admin start
+  stop      Stop the running dev server
+  restart   Stop, then start the dev server
+  status    Show whether the dev server is running
+  logs      Follow the dev server log (Ctrl+C to exit)
+  help      Show this help
+
+The admin is served on http://localhost:$PORT and expects the backend on
+http://localhost:8080/api (see src/environments/environment.ts).
+Log file: .admin/admin.log
+EOF
+  print_credentials
+}
+
+print_credentials() {
+  cat <<EOF
+
+Default login:
+  Username: $ADMIN_USER
+  Password: $ADMIN_PASSWORD
+EOF
+}
+
+is_running() {
+  [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
+}
+
+cmd_install() {
+  cd "$ROOT_DIR"
+  npm install --legacy-peer-deps "$@"
+}
+
+cmd_start() {
+  if is_running; then
+    echo "Admin is already running (PID $(cat "$PID_FILE")) on http://localhost:$PORT"
+    print_credentials
+    return 0
+  fi
+  if [[ ! -x "$NG" ]]; then
+    echo "Dependencies not installed, running ./admin install first."
+    cmd_install
+  fi
+  mkdir -p "$RUN_DIR"
+
+  # Job control puts the background job in its own process group, so stop
+  # can terminate ng serve and its child processes together.
+  set -m
+  # --host 0.0.0.0 makes the server reachable through the dev container's port forwarding.
+  (cd "$ROOT_DIR" && exec "$NG" serve --host 0.0.0.0 --disable-host-check --port "$PORT" "$@") >"$LOG_FILE" 2>&1 &
+  echo $! >"$PID_FILE"
+  set +m
+
+  echo "Admin starting (PID $(cat "$PID_FILE")), logs: .admin/admin.log"
+  echo "First compile takes a minute or two. Follow it with: ./admin logs"
+  echo "Then open: http://localhost:$PORT"
+  print_credentials
+}
+
+cmd_stop() {
+  if ! is_running; then
+    echo "Admin is not running."
+    rm -f "$PID_FILE"
+    return 0
+  fi
+  local pid
+  pid="$(cat "$PID_FILE")"
+  echo "Stopping admin (PID $pid)..."
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid"
+
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( waited >= STOP_TIMEOUT )); then
+      echo "Did not stop within ${STOP_TIMEOUT}s, killing."
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid"
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  rm -f "$PID_FILE"
+  echo "Stopped."
+}
+
+cmd_status() {
+  if is_running; then
+    echo "Admin is running (PID $(cat "$PID_FILE")) on http://localhost:$PORT"
+    print_credentials
+  else
+    echo "Admin is not running."
+  fi
+}
+
+cmd_logs() {
+  if [[ ! -f "$LOG_FILE" ]]; then
+    echo "No log file yet. Start the admin with: ./admin start"
+    return 1
+  fi
+  tail -f "$LOG_FILE"
+}
+
+command="${1:-help}"
+shift || true
+
+case "$command" in
+  install) cmd_install "$@" ;;
+  start)   cmd_start "$@" ;;
+  stop)    cmd_stop ;;
+  restart) cmd_stop; cmd_start "$@" ;;
+  status)  cmd_status ;;
+  logs)    cmd_logs ;;
+  help|-h|--help) usage ;;
+  *)
+    echo "Unknown command: $command" >&2
+    echo >&2
+    usage >&2
+    exit 1
+    ;;
+esac

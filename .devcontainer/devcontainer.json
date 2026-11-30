@@ -1,0 +1,51 @@
+{
+  "name": "Shopizer Admin (Node 12)",
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+
+  "features": {
+    // Node 12 matches the README ("Tested with node v12") and the `fibers` dependency,
+    // which does not build on Node >= 16. Also installs python3/build tools for node-gyp.
+    "ghcr.io/devcontainers/features/node:1": { "version": "12" },
+    // Full Debian python3 for node-gyp (the base image only has python3-minimal).
+    "ghcr.io/devcontainers/features/python:1": { "version": "os-provided", "installTools": false }
+  },
+  // Claude Code is NOT installed via ghcr.io/anthropics/devcontainer-features/claude-code:
+  // that feature installs it with npm, which needs Node >= 18. The native installer
+  // (see postCreateCommand) has no Node dependency.
+
+  "mounts": [
+    // node_modules on a volume: much faster than a macOS bind mount, keeps Linux binaries off the host
+    "source=shopizer-admin-node_modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    // Keep the Claude Code login/settings across container rebuilds
+    "source=shopizer-admin-claude,target=/home/vscode/.claude,type=volume"
+  ],
+
+  "containerEnv": {
+    // Store all Claude Code state (incl. .claude.json) in the persisted volume.
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "NODE_OPTIONS": "--max_old_space_size=8192"
+  },
+
+  "forwardPorts": [4200],
+  "portsAttributes": {
+    "4200": { "label": "Angular dev server", "onAutoForward": "openBrowser" }
+  },
+
+  // 1. The named volumes are created root-owned; hand them to the container user.
+  // 2. Claude Code via the native installer.
+  // 3. npm 6's bundled node-gyp is incompatible with Python 3.11, so use a newer one (needed for fibers).
+  // 4. Install project dependencies.
+  "postCreateCommand": "sudo chown -R vscode:vscode node_modules /home/vscode/.claude && curl -fsSL https://claude.ai/install.sh | bash && npm install -g node-gyp@8.4.1 && npm config --global set node_gyp \"$(npm root -g)/node-gyp/bin/node-gyp.js\" && npm install --legacy-peer-deps",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "angular.ng-template",
+        "dbaeumer.vscode-eslint"
+      ]
+    }
+  },
+
+  "remoteUser": "vscode"
+}
